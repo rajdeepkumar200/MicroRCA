@@ -11,17 +11,23 @@ README.md, "Background and scope", for the differences.
 
 from .config import Config
 from .diagnose import diagnose
-from .errors import (ConfigurationError, MicroRCAError,
-                     PayloadTooLargeError, ValidationError)
+from .errors import (BlockedTargetError, ConfigurationError,
+                     MicroRCAError, PayloadTooLargeError,
+                     ValidationError)
+from .website import check_website, diagnose_website, website_signals
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 
 __all__ = [
     "diagnose",
+    "check_website",
+    "diagnose_website",
+    "website_signals",
     "Config",
     "MicroRCAError",
     "ValidationError",
     "PayloadTooLargeError",
+    "BlockedTargetError",
     "ConfigurationError",
     "__version__",
 ]

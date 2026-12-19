@@ -30,6 +30,20 @@ def _env_int(env: dict[str, str], name: str, default: int,
     return value
 
 
+def _env_bool(env: dict[str, str], name: str, default: bool) -> bool:
+    raw = env.get(name)
+    if raw is None or raw.strip() == "":
+        return default
+    value = raw.strip().lower()
+    if value in ("1", "true", "yes", "on"):
+        return True
+    if value in ("0", "false", "no", "off"):
+        return False
+    raise ConfigurationError(
+        f"{name} must be a boolean (1/0, true/false, yes/no, on/off), "
+        f"got {raw!r}")
+
+
 @dataclass(frozen=True)
 class Config:
     """Immutable runtime settings. Construct via :meth:`from_env`."""
@@ -45,6 +59,15 @@ class Config:
     # Empty string = CORS disabled (the safe default). Set to an exact
     # origin such as "https://example.com" to allow browser calls.
     cors_origin: str = ""
+    # Website health checks (POST /website/check). The endpoint
+    # fetches caller-supplied URLs, so it can be disabled entirely;
+    # private/loopback targets are blocked regardless (see
+    # microrca/website.py). The CLI check is a local operator action
+    # and is not affected by this flag.
+    website_checks_enabled: bool = True
+    website_timeout_seconds: int = 10
+    website_max_redirects: int = 5
+    website_max_body_bytes: int = 524_288
 
     def validate(self) -> "Config":
         if not self.host or any(c.isspace() for c in self.host):
@@ -63,6 +86,19 @@ class Config:
             raise ConfigurationError(
                 "cors_origin must be empty or an http(s) origin, "
                 f"got {self.cors_origin!r}")
+        if not isinstance(self.website_checks_enabled, bool):
+            raise ConfigurationError(
+                "website_checks_enabled must be a boolean")
+        if not 1 <= self.website_timeout_seconds <= 60:
+            raise ConfigurationError(
+                "website_timeout_seconds must be between 1 and 60")
+        if not 0 <= self.website_max_redirects <= 10:
+            raise ConfigurationError(
+                "website_max_redirects must be between 0 and 10")
+        if not 1_024 <= self.website_max_body_bytes <= 5_000_000:
+            raise ConfigurationError(
+                "website_max_body_bytes must be between 1024 and "
+                "5000000")
         return self
 
     @classmethod
@@ -82,4 +118,13 @@ class Config:
                                      8_192, 64, 1_000_000),
             max_services=_env_int(env, "MICRORCA_MAX_SERVICES", 200, 1, 10_000),
             cors_origin=env.get("MICRORCA_CORS_ORIGIN", "").strip(),
+            website_checks_enabled=_env_bool(
+                env, "MICRORCA_WEBSITE_CHECKS", True),
+            website_timeout_seconds=_env_int(
+                env, "MICRORCA_WEBSITE_TIMEOUT_SECONDS", 10, 1, 60),
+            website_max_redirects=_env_int(
+                env, "MICRORCA_WEBSITE_MAX_REDIRECTS", 5, 0, 10),
+            website_max_body_bytes=_env_int(
+                env, "MICRORCA_WEBSITE_MAX_BODY_BYTES",
+                524_288, 1_024, 5_000_000),
         ).validate()

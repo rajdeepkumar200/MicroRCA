@@ -34,3 +34,10 @@ class ConfigurationError(MicroRCAError):
 
     code = "configuration_error"
     http_status = 500
+
+
+class BlockedTargetError(ValidationError):
+    """Caller asked us to fetch a non-public (SSRF-risk) target."""
+
+    code = "blocked_target"
+    http_status = 403

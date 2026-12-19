@@ -5,7 +5,10 @@ takes raw service log lines and per-service health signals (current values
 against a baseline) and returns a ranked list of likely root causes, with
 the anomaly scores and log evidence behind each ranking. It is available
 as a Python library, a command-line tool and a small HTTP API, and it runs
-on the Python 3.10+ standard library with no runtime dependencies.
+on the Python 3.10+ standard library with no runtime dependencies. It can
+also probe a website directly (status, timing, TLS, content checks) and
+diagnose a failing website alongside the backend services behind it; see
+[Website health checks](#website-health-checks).
 
 ## Contents
 
@@ -18,10 +21,12 @@ on the Python 3.10+ standard library with no runtime dependencies.
   - [Library use](#library-use)
   - [Package installation](#package-installation)
   - [Docker](#docker)
+- [Website health checks](#website-health-checks)
 - [API reference](#api-reference)
   - [Endpoints](#endpoints)
   - [Diagnose request](#diagnose-request)
   - [Diagnose response](#diagnose-response)
+  - [Website check](#website-check)
   - [Errors](#errors)
 - [Configuration](#configuration)
 - [Testing](#testing)
@@ -48,6 +53,10 @@ For each incident, MicroRCA:
    service that is only showing symptoms.
 4. Returns the ranking with per-service evidence, the top log templates,
    an explanation and any warnings about missing input.
+
+5. Optionally probes a website URL and maps the result onto the same
+   four signals, so a website failure can be ranked against backend
+   services instead of being looked at in isolation.
 
 Input is validated strictly, with configurable size limits. The HTTP API
 returns JSON with stable error codes, request identifiers and timing
@@ -112,7 +121,10 @@ known failure signature, which helps distinguish the service that caused
 an incident from a downstream service with louder symptoms.
 
 The library, CLI and HTTP API all call the same `diagnose` function, so
-validation, limits and output shape are identical on every surface.
+validation, limits and output shape are identical on every surface. The
+website probe (`microrca/website.py`) is a separate, self-contained
+module: it fetches a URL under strict safety limits and adapts the result
+into the four signals above, without changing the diagnosis API.
 
 ## Quick start
 
@@ -170,7 +182,7 @@ curl -s http://127.0.0.1:8000/health
 Example response (uptime and counters vary):
 
 ```json
-{"status": "ok", "service": "microrca", "version": "0.2.0", "uptime_seconds": 0.9, "requests_total": 0, "errors_total": 0}
+{"status": "ok", "service": "microrca", "version": "0.3.0", "uptime_seconds": 0.9, "requests_total": 0, "errors_total": 0}
 ```
 
 To run a diagnosis, post the bundled example payload:
@@ -207,13 +219,14 @@ microrca --version
 microrca demo --incident INC-1042
 microrca diagnose --input examples/incident-1042.json
 microrca diagnose --logs /path/to/service.log   # logs only, no ranking
+microrca website https://example.com --expect-text "Example Domain"
 ```
 
 ### Docker
 
 ```bash
-docker build -t microrca:0.2.0 .
-docker run --rm -p 127.0.0.1:8000:8000 microrca:0.2.0
+docker build -t microrca:0.3.0 .
+docker run --rm -p 127.0.0.1:8000:8000 microrca:0.3.0
 # or: docker compose up --build
 curl -s http://127.0.0.1:8000/health
 ```
@@ -223,6 +236,173 @@ includes a health check against `/health`. The Compose file binds the
 port to localhost, drops all Linux capabilities and runs with a read-only
 filesystem. Continuous integration builds the image and checks `/health`
 on every push and pull request.
+
+## Website health checks
+
+MicroRCA can also find problems in a website itself, not only in the
+backend services behind it. A check performs a real HTTP(S) GET request
+(following redirects) and returns a structured health report. It is
+available as a CLI command, an API endpoint and a library function, and
+its result can be fed into the same four-signal diagnosis used for
+backend services.
+
+### What it checks
+
+Each report contains the final status and status text, the redirect
+chain, DNS, connect, TLS, time-to-first-byte and total timings (the
+first four are for the final hop; total covers the whole check
+including redirects), the content type, how many body bytes were read
+(capped, with truncation reported), the page title when the response is
+HTML, an optional expected-text check, and for HTTPS the TLS version
+and the number of days until the certificate expires. Problems are
+reported as findings with a severity (`critical`, `error` or
+`warning`). The report's `ok` flag is false when any finding is
+`critical` or `error`; warnings alone leave it true.
+
+| Finding | Severity | Meaning |
+| --- | --- | --- |
+| `dns_failure`, `connection_failed`, `timeout` | critical | The site could not be reached at all |
+| `tls_error`, `tls_certificate_invalid` | critical | TLS handshake or certificate verification failed |
+| `cert_expired` | critical | The TLS certificate has expired |
+| `server_error` | critical | Final status is 5xx |
+| `client_error` | error | Final status is 4xx |
+| `redirect_loop`, `too_many_redirects`, `invalid_redirect`, `blocked_redirect` | error/critical | Redirects never reach a usable page, or point at a blocked target |
+| `expected_text_missing` | error | The expected text is not in the response body |
+| `cert_expiring_soon` | error within 7 days, warning within 30 | Certificate expiry is near |
+| `slow_ttfb`, `slow_total` | warning | Time to first byte over 1 s, or total check over 3 s (configurable in the library) |
+| `missing_title`, `empty_body` | warning | HTML page with no title, or a successful but empty page |
+| `mixed_content` | warning | HTTPS page referencing `http://` resources in `src`, `href` or `action` attributes |
+| `insecure_redirect`, `unexpected_redirect` | warning | Redirect downgrades HTTPS to HTTP, or ends on a redirect status |
+
+### What it cannot detect
+
+A probe sees one page from one vantage point, the way a simple HTTP
+client sees it. It does not run JavaScript, so client-side rendering
+failures, broken scripts and most frontend bugs are invisible to it; it
+cannot log in, submit forms or walk a user journey; and it says nothing
+about other pages, regions or browsers. A healthy probe therefore does
+not prove users are fine, and a failing probe does not by itself prove
+the backend is at fault: DNS, TLS, hosting, a CDN, a redirect rule or a
+frontend deployment can all break a website while every backend service
+is healthy. That is why the probe is designed to be combined with
+backend signals (see below) rather than treated as a verdict on its
+own. There is also no HTTP proxy support: checks always connect
+directly, so they do not work from networks that require an egress
+proxy.
+
+### Safety: SSRF protection
+
+Fetching caller-supplied URLs is a server-side request forgery (SSRF)
+surface, so the probe is built defensively:
+
+- Only `http` and `https` URLs are accepted, and URLs containing
+  credentials (`user:pass@host`) are rejected.
+- The hostname is resolved first and every resolved address is
+  validated. If any address is not globally routable (private,
+  loopback, link-local including the cloud metadata address
+  `169.254.169.254`, reserved, multicast, CGNAT or documentation
+  ranges), the target is blocked before any connection is made. Local
+  and metadata hostnames (`localhost`, `*.local`, `*.internal`,
+  `metadata.google.internal`) are blocked by name as well.
+- The connection is then made to one of those validated addresses
+  directly, rather than re-resolving the hostname. For HTTPS, TLS
+  still uses the original hostname for SNI and certificate
+  verification, so pinning the address does not weaken TLS. This
+  removes the usual DNS-rebinding time-of-check/time-of-use gap: the
+  address that was validated is the address that is connected to.
+  Every redirect hop is resolved, validated and pinned the same way,
+  and a redirect to a blocked target is reported as a
+  `blocked_redirect` finding instead of being followed.
+- Residual risk, stated plainly: DNS answers are trusted at resolution
+  time, so a hostile resolver can still point a public name at a
+  different public address. For HTTPS, certificate verification is the
+  control; plain HTTP has no equivalent. Operators who do not want the
+  API to fetch URLs at all can disable the endpoint with
+  `MICRORCA_WEBSITE_CHECKS=0`.
+- A single overall deadline bounds the whole check, redirects are
+  capped (5 by default), response headers are capped, and the body is
+  read up to a cap (512 KB by default) with truncation reported rather
+  than silently applied. Gzip/deflate bodies are decompressed under
+  the same cap.
+- If certificate verification fails, one extra handshake is made with
+  verification disabled only to read the certificate dates, so an
+  expired certificate is reported as expired. No HTTP request is sent
+  on that connection and nothing from it is trusted.
+- `--allow-private` (CLI) and `allow_private=True` (library) disable
+  the address blocking for local testing only. The HTTP API never
+  accepts this option from callers.
+
+### Command line
+
+```bash
+microrca website https://example.com --expect-text "Example Domain" --timeout 5
+microrca website https://example.com --json          # JSON report
+microrca website http://127.0.0.1:8000/ --allow-private   # local testing
+microrca website https://example.com --diagnose      # plus diagnosis
+```
+
+Exit codes: `0` when the site is healthy (warnings allowed), `1` when
+it is unhealthy, and `2` for an invalid or blocked target. Verified
+output against a local test server (timings vary by machine):
+
+```text
+$ microrca website http://127.0.0.1:18765/old --allow-private \
+    --expect-text "Hello MicroRCA" --timeout 5
+Website: http://127.0.0.1:18765/old
+Status: 200 OK
+Final URL: http://127.0.0.1:18765/
+Redirect: 301 http://127.0.0.1:18765/old -> http://127.0.0.1:18765/
+Timing: dns 0.0 ms, connect 0.0 ms, tls n/a, ttfb 0.3 ms, total 1.7 ms
+Content: text/html; charset=utf-8, 83 bytes read
+Title: Local Test Site
+Expected text 'Hello MicroRCA': found
+Findings: none
+Result: HEALTHY
+```
+
+### Website check API
+
+```bash
+curl -s -X POST http://127.0.0.1:8000/website/check \
+  -H 'Content-Type: application/json' \
+  -d '{"url": "https://example.com", "expect_text": "Example Domain", "timeout": 5}'
+```
+
+A `200` response means the check ran; the body's `ok` flag and
+`findings` list say whether the website is healthy. Invalid input
+returns `400`, a blocked (non-public) target returns `403` with code
+`blocked_target`, and a disabled endpoint returns `403` with code
+`website_checks_disabled`. See [Website check](#website-check) in the
+API reference for the request and response shape.
+
+### Diagnosing a website with backend services
+
+`website_signals(report)` maps a probe onto the four diagnosis signals:
+a down or 5xx site is `error_rate` 1.0, a 4xx or missing expected text
+is 0.5, a healthy site is 0.0, `latency_p95_ms` uses the probe's total
+time, and `log_burst_rate` and `saturation` are 0.0 because a probe
+observes neither. `diagnose_website` runs the probe and the existing
+diagnosis together, with the website as one extra service:
+
+```python
+from microrca import diagnose_website
+
+result = diagnose_website(
+    "https://example.com",
+    services_current={...},    # backend signals, as for diagnose()
+    services_baseline={...},
+)
+print(result["website"]["ok"], result["website"]["findings"])
+print(result["diagnosis"]["root_cause"])
+print(result["interpretation"])
+```
+
+If a backend service ranks above the website, the website failure is
+most likely a symptom of that backend cause. If the website itself
+ranks first and no backend service is anomalous, the problem is more
+likely at the edge: DNS, TLS, hosting, CDN, redirects or the frontend
+deployment. The existing `diagnose` API is unchanged.
+
 
 ## API reference
 
@@ -238,6 +418,7 @@ an `X-Response-Time-Ms` header.
 | `GET /health` | Liveness: status, version, uptime, request and error counters |
 | `GET /ready` | Readiness: configuration valid and pipeline callable |
 | `POST /diagnose` | Run a diagnosis |
+| `POST /website/check` | Probe a website URL and report its health (absent from `GET /` when disabled) |
 
 ### Diagnose request
 
@@ -283,6 +464,28 @@ A successful request returns `200` with a diagnosis object containing
 Each entry in `ranking` contains `service`, `score`, `confidence`,
 `top_signal` and `evidence`.
 
+### Website check
+
+The request body must be JSON with `Content-Type: application/json`:
+
+```json
+{"url": "https://example.com", "expect_text": "Example Domain",
+ "timeout": 5, "max_redirects": 5}
+```
+
+`url` is required. `expect_text`, `timeout` (seconds, capped by
+`MICRORCA_WEBSITE_TIMEOUT_SECONDS`) and `max_redirects` are optional.
+Unknown fields are rejected; in particular there is no `allow_private`
+field, so API callers can never reach private or loopback targets. A
+successful check returns `200` with the health report described in
+[Website health checks](#website-health-checks): `url`, `final_url`,
+`ok`, `status`, `status_text`, `redirects`, `redirect_count`,
+`timings_ms`, `content_type`, `content_length`, `bytes_read`,
+`body_truncated`, `title`, `title_present`, `expected_text`, `tls`,
+`findings`, `error`, `checked_at`, the mapped four `signals`, and
+`request_id`. A website that is down or broken is still a `200`: the
+check succeeded, the website did not.
+
 ### Errors
 
 Errors always have the shape
@@ -294,6 +497,8 @@ Stack traces are never included in a response.
 | 400 | `invalid_json` | Body is not valid JSON |
 | 400 | `validation_error` | Wrong types, unknown fields or signals, invalid values |
 | 400 | `empty_input` | Neither logs nor metrics supplied |
+| 403 | `blocked_target` | Website check target resolves to a non-public address |
+| 403 | `website_checks_disabled` | `POST /website/check` called while `MICRORCA_WEBSITE_CHECKS=0` |
 | 404 | `not_found` | Unknown route |
 | 405 | `method_not_allowed` | Known route, wrong method (`Allow` header set) |
 | 411 | `length_required` | Missing `Content-Length` |
@@ -318,6 +523,10 @@ error.
 | `MICRORCA_MAX_LINE_LENGTH` | `8192` | Maximum characters per log line |
 | `MICRORCA_MAX_SERVICES` | `200` | Maximum services in current and baseline input |
 | `MICRORCA_CORS_ORIGIN` | empty (CORS disabled) | One exact `http(s)` origin to allow |
+| `MICRORCA_WEBSITE_CHECKS` | `1` | Set to `0` to disable `POST /website/check` entirely |
+| `MICRORCA_WEBSITE_TIMEOUT_SECONDS` | `10` | Default and maximum website-check deadline |
+| `MICRORCA_WEBSITE_MAX_REDIRECTS` | `5` | Redirects a website check will follow |
+| `MICRORCA_WEBSITE_MAX_BODY_BYTES` | `524288` | Response body cap for website checks |
 
 Logs are structured JSON lines written to stderr: one line per request
 with `request_id`, `method`, `path`, `status` and `duration_ms`, plus a
@@ -329,7 +538,7 @@ The test suite uses the standard-library `unittest` framework and needs no
 additional packages:
 
 ```bash
-python3 -m unittest discover -s tests -v     # full suite, 70 tests
+python3 -m unittest discover -s tests -v     # full suite, 121 tests
 python3 -m unittest tests.test_pipeline      # original 24 pipeline tests
 make test                                    # full suite, verbose
 ```
@@ -342,6 +551,7 @@ The suite is organised as follows:
 | `tests/test_validation.py` | Size limits, malformed input, NaN/Infinity/boolean rejection, empty input, determinism | 18 |
 | `tests/test_api.py` | The HTTP server on an ephemeral port: health and readiness, routing, error codes, payload limits | 17 |
 | `tests/test_config_cli.py` | Environment configuration parsing and the CLI | 11 |
+| `tests/test_website.py` | Website probe against a local test server (status, redirects, timing, title, expected text, body cap, chunked/gzip), SSRF blocking with mocked DNS, TLS certificate reporting, CLI exit codes, API endpoint and disable flag | 51 |
 
 Continuous integration (`.github/workflows/ci.yml`) runs the suite on
 Python 3.10 to 3.13, smoke-tests the demo and the installed `microrca`
@@ -361,12 +571,19 @@ and pull request.
 - Responses echo caller-supplied log examples in `top_templates`. Treat
   responses with the same care as the input logs.
 - Nothing is persisted. There is no database, cache or queue to operate.
+- `POST /website/check` fetches caller-supplied URLs. Private, loopback
+  and metadata targets are blocked and the connection is pinned to a
+  validated address (see [Safety: SSRF protection](#safety-ssrf-protection)),
+  but it is still an outbound-request feature: disable it with
+  `MICRORCA_WEBSITE_CHECKS=0` if the deployment does not need it, and
+  apply the same authentication and rate limiting as the rest of the
+  API.
 
 ## Project structure
 
 ```text
 microrca/
-  __init__.py       Public API: diagnose, Config, errors, __version__
+  __init__.py       Public API: diagnose, check_website, Config, errors
   diagnose.py       Orchestrator: validate, parse, retrieve, rank, explain
   parser.py         Log template mining (stand-in for Drain3)
   retrieval.py      TF-IDF retrieval (stand-in for Sentence-BERT)
@@ -376,13 +593,14 @@ microrca/
   config.py         Environment configuration (MICRORCA_*)
   errors.py         Typed errors with stable codes and HTTP statuses
   observability.py  Structured JSON logging
+  website.py        Website health probe with SSRF protection
   api.py            HTTP API on the standard library, no framework
-  cli.py            microrca serve, demo and diagnose commands
+  cli.py            microrca serve, demo, diagnose and website commands
   sample_data.py    Three synthetic incidents
 data/incidents.py   Compatibility re-export of the synthetic incidents
 demo.py             Compatibility wrapper for the demo command
 examples/           Example API payload (synthetic incident INC-1042)
-tests/              70 tests: the original 24 pipeline tests plus 46 more
+tests/              121 tests: the original 24 pipeline tests plus 97 more
 Dockerfile          Container image definition
 docker-compose.yml  Single-host deployment
 Makefile            Test, demo, serve, lint and Docker targets
@@ -408,6 +626,11 @@ Makefile            Test, demo, serve, lint and Docker targets
   [Deployment](#deployment) and [SECURITY.md](SECURITY.md).
 - **No persistence or streaming ingestion.** Each diagnosis is a single
   request and response over a bounded batch of logs and metrics.
+- **Website probe limits.** One page, one vantage point, no JavaScript
+  execution, no login or form flows, and no HTTP proxy support. A
+  single probe mapped to `error_rate`/`latency_p95_ms` is a coarse
+  symptom sample, not a metric window. See
+  [What it cannot detect](#what-it-cannot-detect).
 
 ## Roadmap
 
@@ -449,7 +672,8 @@ the stand-in models as stand-ins.
 
 See [SECURITY.md](SECURITY.md) for how to report a vulnerability and for
 the known limits of the HTTP API, including the absence of authentication,
-TLS and rate limiting in the service itself.
+TLS and rate limiting in the service itself, and the SSRF protections and
+residual risks of the website-check endpoint.
 
 ## Licence
 

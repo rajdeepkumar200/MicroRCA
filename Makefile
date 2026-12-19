@@ -24,10 +24,10 @@ lint:
 	$(PYTHON) -m ruff check microrca tests demo.py
 
 docker-build:
-	docker build -t microrca:0.2.0 .
+	docker build -t microrca:0.3.0 .
 
 docker-run:
-	docker run --rm -p 127.0.0.1:8000:8000 microrca:0.2.0
+	docker run --rm -p 127.0.0.1:8000:8000 microrca:0.3.0
 
 clean:
 	find . -name __pycache__ -type d -prune -exec rm -rf {} +

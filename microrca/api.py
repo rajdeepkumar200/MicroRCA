@@ -6,6 +6,9 @@ GET  /         service info and endpoint list
 GET  /health   liveness: process is up
 GET  /ready    readiness: config valid and pipeline callable
 POST /diagnose run a diagnosis (JSON in, JSON out)
+POST /website/check probe a website URL and report its health
+                    (disable with MICRORCA_WEBSITE_CHECKS=0;
+                    private/loopback targets are always blocked)
 
 No web framework is used: the package has zero runtime dependencies,
 so it installs and runs anywhere Python 3.10+ does. For
@@ -31,13 +34,15 @@ from .config import Config
 from .diagnose import diagnose
 from .errors import MicroRCAError, PayloadTooLargeError, ValidationError
 from .observability import configure_logging
+from .website import check_website
 
 logger = logging.getLogger("microrca.api")
 
 _ROUTES = {"/": {"GET"}, "/health": {"GET"}, "/ready": {"GET"},
-           "/diagnose": {"POST"}}
+           "/diagnose": {"POST"}, "/website/check": {"POST"}}
 _ALLOWED_KEYS = {"incident_id", "logs", "log_lines", "services_current",
                  "current", "services_baseline", "baseline"}
+_WEBSITE_KEYS = {"url", "expect_text", "timeout", "max_redirects"}
 
 
 class _State:
@@ -150,7 +155,9 @@ def _make_handler(state: _State) -> type[BaseHTTPRequestHandler]:
                             "with dependency-free stand-in models "
                             "and synthetic data; see README."),
                         "endpoints": ["GET /health", "GET /ready",
-                                      "POST /diagnose"],
+                                      "POST /diagnose"] + (
+                            ["POST /website/check"]
+                            if config.website_checks_enabled else []),
                     }, request_id, started)
                 elif path == "/health":
                     self._send_json(200, {
@@ -167,6 +174,8 @@ def _make_handler(state: _State) -> type[BaseHTTPRequestHandler]:
                         "status": "ready",
                         "checks": {"config": "ok", "pipeline": "ok"},
                     }, request_id, started)
+                elif path == "/website/check":
+                    self._handle_website_check(request_id, started)
                 else:  # POST /diagnose
                     self._handle_diagnose(request_id, started)
             except (BrokenPipeError, ConnectionResetError):
@@ -181,7 +190,14 @@ def _make_handler(state: _State) -> type[BaseHTTPRequestHandler]:
                                  "internal server error",
                                  request_id, started)
 
-        def _handle_diagnose(self, request_id: str, started: float) -> None:
+        def _read_json_payload(self, request_id: str,
+                               started: float) -> dict | None:
+            """Read and parse a JSON object body.
+
+            Returns the payload, or None after sending the error
+            response (415/411/400/413, same codes as /diagnose has
+            always used). Raises ValidationError for a non-object.
+            """
             content_type = (self.headers.get("Content-Type") or "")
             media_type = content_type.split(";")[0].strip().lower()
             if media_type != "application/json":
@@ -189,25 +205,25 @@ def _make_handler(state: _State) -> type[BaseHTTPRequestHandler]:
                     415, "unsupported_media_type",
                     "Content-Type must be application/json",
                     request_id, started)
-                return
+                return None
             raw_length = self.headers.get("Content-Length")
             if raw_length is None:
                 self._send_error(411, "length_required",
                                  "Content-Length header is required",
                                  request_id, started)
-                return
+                return None
             try:
                 length = int(raw_length)
             except ValueError:
                 self._send_error(400, "invalid_content_length",
                                  "Content-Length must be an integer",
                                  request_id, started)
-                return
+                return None
             if length < 0:
                 self._send_error(400, "invalid_content_length",
                                  "Content-Length must not be negative",
                                  request_id, started)
-                return
+                return None
             if length > config.max_body_bytes:
                 raise PayloadTooLargeError(
                     f"request body is {length} bytes; "
@@ -217,16 +233,22 @@ def _make_handler(state: _State) -> type[BaseHTTPRequestHandler]:
                 self._send_error(400, "incomplete_body",
                                  "request body ended early",
                                  request_id, started)
-                return
+                return None
             try:
                 payload = json.loads(raw.decode("utf-8"))
             except (UnicodeDecodeError, json.JSONDecodeError) as exc:
                 self._send_error(400, "invalid_json",
                                  f"request body is not valid JSON: {exc}",
                                  request_id, started)
-                return
+                return None
             if not isinstance(payload, dict):
                 raise ValidationError("request body must be a JSON object")
+            return payload
+
+        def _handle_diagnose(self, request_id: str, started: float) -> None:
+            payload = self._read_json_payload(request_id, started)
+            if payload is None:
+                return
             unknown = set(payload) - _ALLOWED_KEYS
             if unknown:
                 raise ValidationError(
@@ -246,6 +268,49 @@ def _make_handler(state: _State) -> type[BaseHTTPRequestHandler]:
                               config=config)
             result["request_id"] = request_id
             self._send_json(200, result, request_id, started)
+
+        def _handle_website_check(self, request_id: str,
+                                  started: float) -> None:
+            if not config.website_checks_enabled:
+                self._send_error(
+                    403, "website_checks_disabled",
+                    "website checks are disabled on this server "
+                    "(MICRORCA_WEBSITE_CHECKS=0)",
+                    request_id, started)
+                return
+            payload = self._read_json_payload(request_id, started)
+            if payload is None:
+                return
+            unknown = set(payload) - _WEBSITE_KEYS
+            if unknown:
+                raise ValidationError(
+                    f"unknown fields {sorted(unknown)}; "
+                    f"allowed: {sorted(_WEBSITE_KEYS)}")
+            if "url" not in payload:
+                raise ValidationError("url is required")
+            timeout = payload.get(
+                "timeout", float(config.website_timeout_seconds))
+            if (isinstance(timeout, (int, float))
+                    and not isinstance(timeout, bool)
+                    and timeout > config.website_timeout_seconds):
+                raise ValidationError(
+                    "timeout exceeds the server limit of "
+                    f"{config.website_timeout_seconds} seconds")
+            # allow_private is deliberately not accepted from callers:
+            # the API must never be usable to reach internal targets.
+            report = check_website(
+                payload["url"],
+                expect_text=payload.get("expect_text"),
+                timeout=timeout,
+                max_redirects=payload.get(
+                    "max_redirects", config.website_max_redirects),
+                max_body_bytes=config.website_max_body_bytes,
+                allow_private=False)
+            report["request_id"] = request_id
+            # 200 means the check ran; report["ok"] says whether the
+            # website is healthy. Blocked/invalid targets raise and
+            # are mapped to 403/400 by the dispatcher.
+            self._send_json(200, report, request_id, started)
 
         do_GET = _dispatch
         do_POST = _dispatch

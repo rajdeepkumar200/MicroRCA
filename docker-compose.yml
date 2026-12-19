@@ -4,7 +4,7 @@
 services:
   microrca:
     build: .
-    image: microrca:0.2.0
+    image: microrca:0.3.0
     container_name: microrca
     restart: unless-stopped
     ports:
