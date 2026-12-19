@@ -1,0 +1,115 @@
+{
+  "incident_id": "INC-1042",
+  "logs": [
+    "2026-12-11T10:01:02Z payments ERROR payment timeout after 5000ms order_id=88412",
+    "2026-12-11T10:01:03Z payments ERROR payment timeout after 5000ms order_id=88413",
+    "2026-12-11T10:01:04Z payments WARN connection pool exhausted active=50 max=50",
+    "2026-12-11T10:01:05Z database WARN slow query 4200ms query=SELECT * FROM orders",
+    "2026-12-11T10:01:06Z payments ERROR payment timeout after 5000ms order_id=88415",
+    "2026-12-11T10:01:07Z gateway INFO retrying payments attempt=2",
+    "2026-12-11T10:01:08Z payments WARN connection pool exhausted active=50 max=50",
+    "2026-12-11T10:01:09Z checkout INFO order placed order_id=88416 total=1299",
+    "2026-12-11T10:01:10Z payments ERROR payment timeout after 5000ms order_id=88417",
+    "2026-12-11T10:01:11Z database WARN slow query 3800ms query=SELECT * FROM orders"
+  ],
+  "services_current": {
+    "payments": {
+      "error_rate": 0.42,
+      "latency_p95_ms": 5100,
+      "log_burst_rate": 18.0,
+      "saturation": 0.98
+    },
+    "database": {
+      "error_rate": 0.05,
+      "latency_p95_ms": 4200,
+      "log_burst_rate": 4.0,
+      "saturation": 0.91
+    },
+    "checkout": {
+      "error_rate": 0.08,
+      "latency_p95_ms": 900,
+      "log_burst_rate": 2.0,
+      "saturation": 0.4
+    },
+    "gateway": {
+      "error_rate": 0.02,
+      "latency_p95_ms": 300,
+      "log_burst_rate": 1.0,
+      "saturation": 0.3
+    }
+  },
+  "services_baseline": {
+    "payments": {
+      "error_rate": {
+        "mean": 0.01,
+        "std": 0.01
+      },
+      "latency_p95_ms": {
+        "mean": 180,
+        "std": 40
+      },
+      "log_burst_rate": {
+        "mean": 1.0,
+        "std": 0.5
+      },
+      "saturation": {
+        "mean": 0.45,
+        "std": 0.1
+      }
+    },
+    "database": {
+      "error_rate": {
+        "mean": 0.01,
+        "std": 0.01
+      },
+      "latency_p95_ms": {
+        "mean": 120,
+        "std": 30
+      },
+      "log_burst_rate": {
+        "mean": 1.0,
+        "std": 0.5
+      },
+      "saturation": {
+        "mean": 0.5,
+        "std": 0.1
+      }
+    },
+    "checkout": {
+      "error_rate": {
+        "mean": 0.01,
+        "std": 0.01
+      },
+      "latency_p95_ms": {
+        "mean": 200,
+        "std": 50
+      },
+      "log_burst_rate": {
+        "mean": 1.0,
+        "std": 0.5
+      },
+      "saturation": {
+        "mean": 0.4,
+        "std": 0.1
+      }
+    },
+    "gateway": {
+      "error_rate": {
+        "mean": 0.01,
+        "std": 0.01
+      },
+      "latency_p95_ms": {
+        "mean": 150,
+        "std": 30
+      },
+      "log_burst_rate": {
+        "mean": 1.0,
+        "std": 0.5
+      },
+      "saturation": {
+        "mean": 0.35,
+        "std": 0.1
+      }
+    }
+  }
+}

@@ -1,0 +1,30 @@
+# Local / single-host deployment. For internet-facing use, put a
+# TLS-terminating reverse proxy with authentication in front of this
+# service — it intentionally has no auth or rate limiting of its own.
+services:
+  microrca:
+    build: .
+    image: microrca:0.2.0
+    container_name: microrca
+    restart: unless-stopped
+    ports:
+      # Bind to localhost only by default; widen deliberately.
+      - "127.0.0.1:8000:8000"
+    environment:
+      MICRORCA_LOG_LEVEL: "${MICRORCA_LOG_LEVEL:-INFO}"
+      MICRORCA_MAX_BODY_BYTES: "${MICRORCA_MAX_BODY_BYTES:-1000000}"
+      MICRORCA_MAX_LOG_LINES: "${MICRORCA_MAX_LOG_LINES:-10000}"
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "python", "-c",
+             "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=4).status == 200 else 1)"]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      retries: 3

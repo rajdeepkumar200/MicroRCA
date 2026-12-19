@@ -1,0 +1,17 @@
+.git
+.github
+__pycache__
+*.py[cod]
+.venv
+venv
+.env
+.env.*
+!.env.example
+*.log
+tests
+docs
+CONTRIBUTING.md
+SECURITY.md
+CHANGELOG.md
+docker-compose.yml
+Makefile

@@ -1,0 +1,50 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Tests (Python ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Byte-compile all sources
+        run: python -m compileall -q microrca data tests demo.py
+      - name: Run the full test suite (stdlib unittest, zero deps)
+        run: python -m unittest discover -s tests -v
+      - name: Smoke-test the synthetic-incident demo
+        run: python -m microrca demo
+      - name: Smoke-test packaging and the installed CLI
+        run: |
+          pip install .
+          microrca --version
+          microrca demo --incident INC-1042
+
+  docker:
+    name: Docker image builds and serves /health
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build image
+        run: docker build -t microrca:ci .
+      - name: Run container and check health endpoint
+        run: |
+          docker run -d --name microrca-ci -p 127.0.0.1:8000:8000 microrca:ci
+          for i in $(seq 1 20); do
+            if curl -fsS http://127.0.0.1:8000/health; then exit 0; fi
+            sleep 1
+          done
+          docker logs microrca-ci
+          exit 1

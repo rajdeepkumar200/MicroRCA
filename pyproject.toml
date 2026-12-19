@@ -1,0 +1,45 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "microrca"
+version = "0.2.0"
+description = "Root-cause analysis for microservice incidents, with dependency-free stand-in models and synthetic demo data"
+readme = "README.md"
+requires-python = ">=3.10"
+# Zero runtime dependencies by design: the whole pipeline and HTTP API
+# run on the Python standard library. Real Drain3 / Sentence-BERT /
+# Isolation Forest / LSTM-Autoencoder / XGBoost models are roadmap
+# swap-ins (see README), and would be added here as optional extras.
+dependencies = []
+keywords = ["root-cause-analysis", "aiops", "microservices", "log-analysis"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: System :: Monitoring",
+    "License :: OSI Approved :: MIT License",
+]
+license = {text = "MIT"}
+
+[project.scripts]
+microrca = "microrca.cli:main"
+
+[project.optional-dependencies]
+# Placeholder for the real-model swap-in; intentionally empty today so
+# `pip install microrca[models]` can never silently pull heavy deps
+# that the code does not use yet.
+models = []
+
+[tool.setuptools]
+packages = ["microrca"]
+
+[tool.ruff]
+line-length = 88
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B"]

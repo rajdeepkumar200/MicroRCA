@@ -1,0 +1,4 @@
+# Development tooling is optional and not required to run the tests
+# (the suite uses stdlib unittest). Install only if you want linting:
+#   pip install -r requirements-dev.txt
+ruff>=0.6
